@@ -1556,7 +1556,7 @@ namespace FerrumAddinDev.GrillageCreator_v3
                 Thickness = thickness
             };
         }
-
+        // 20.11.26 - улучшение поиска основы в армировании ростверка
         private bool TryFindFloorContextForLine(Document doc, DetailCurve detailCurve, Line modelLine,
             GrillageLineData data, GrillageCurrentSettings settings, out FloorContext context, out Line centerLine)
         {
@@ -1569,18 +1569,15 @@ namespace FerrumAddinDev.GrillageCreator_v3
             if (data != null && data.HostElementId > 0)
             {
                 Floor storedFloor = doc.GetElement(new ElementId(data.HostElementId)) as Floor;
-                bool storedFloorMatchesLevel = ownerLevel == null || storedFloor == null
-                    || storedFloor.LevelId.Value == ownerLevel.Id.Value;
-                FloorContext storedContext = storedFloorMatchesLevel
-                    ? CreateFloorContext(doc, storedFloor)
-                    : null;
-                if (HasUsableVerticalRebarHeight(doc, storedContext, settings))
+                FloorContext storedContext = CreateFloorContext(doc, storedFloor);
+                Line storedLine;
+                // Ось детализации принадлежит виду, а сохранённая основа может быть
+                // привязана к другому уровню со смещением. Уровень вида не отменяет эту связь.
+                if (TryPrepareFloorCenterLine(doc, modelLine, storedContext, settings, out storedLine))
                 {
                     context = storedContext;
-                    centerLine = ProjectLineToFloorBottom(modelLine, storedContext);
-                    // 19.06.26 - армирование по длине линии
-                    centerLine = TrimCenterLineEnds(centerLine, doc.Application.ShortCurveTolerance);
-                    return centerLine != null;
+                    centerLine = storedLine;
+                    return true;
                 }
             }
 
@@ -1589,46 +1586,62 @@ namespace FerrumAddinDev.GrillageCreator_v3
             int bestLevelRank = int.MaxValue;
             double bestElevationDistance = double.MaxValue;
             double modelLineZ = (modelLine.GetEndPoint(0).Z + modelLine.GetEndPoint(1).Z) / 2;
+            // При создании осей сохраняются точки на нижней грани ростверка.
+            // Их отметка надёжнее Z линии детализации в плоскости вида.
+            bool hasStoredElevation = data != null
+                && IsUsablePoint(data.OriginalStartPoint) && IsUsablePoint(data.OriginalEndPoint);
+            double referenceZ = hasStoredElevation
+                ? (data.OriginalStartPoint.Z + data.OriginalEndPoint.Z) / 2
+                : modelLineZ;
 
             foreach (Floor floor in new FilteredElementCollector(doc).OfClass(typeof(Floor)).Cast<Floor>())
             {
                 FloorContext candidateContext = CreateFloorContext(doc, floor);
-                if (!HasUsableVerticalRebarHeight(doc, candidateContext, settings))
+                Line candidateLine;
+                if (!TryPrepareFloorCenterLine(doc, modelLine, candidateContext, settings, out candidateLine))
                     continue;
 
-                Line candidateLine = ProjectLineToFloorBottom(modelLine, candidateContext);
-                BoundaryDistances distances = CalculateBoundaryDistances(candidateLine, candidateContext.Profile);
-                XYZ midPoint = (candidateLine.GetEndPoint(0) + candidateLine.GetEndPoint(1)) / 2;
-                XYZ direction = (candidateLine.GetEndPoint(1) - candidateLine.GetEndPoint(0)).Normalize();
+                int levelRank = ownerLevel != null && floor.LevelId.Value == ownerLevel.Id.Value ? 0 : 1;
+                double bottomZ = candidateContext.Profile[0].GetEndPoint(0).Z;
+                double topZ = bottomZ + candidateContext.Thickness;
+                double elevationDistance = hasStoredElevation
+                    ? Math.Abs(referenceZ - bottomZ)
+                    : Math.Max(0, Math.Max(bottomZ - referenceZ, referenceZ - topZ));
 
-                if (AreBoundaryDistancesValid(distances) && IsPointInsideBoundary(midPoint, candidateContext.Profile, direction))
+                // Сначала фактическая отметка с учётом смещения перекрытия;
+                // совпадение уровня используем только при одинаковом расстоянии.
+                if (elevationDistance < bestElevationDistance - GeometryTolerance
+                    || (Math.Abs(elevationDistance - bestElevationDistance) <= GeometryTolerance
+                        && levelRank < bestLevelRank))
                 {
-                    // 19.06.26 - армирование по длине линии
-                    centerLine = TrimCenterLineEnds(candidateLine, doc.Application.ShortCurveTolerance);
-                    if (centerLine == null)
-                        continue;
-
-                    int levelRank = ownerLevel != null && floor.LevelId.Value == ownerLevel.Id.Value ? 0 : 1;
-                    double bottomZ = candidateContext.Profile[0].GetEndPoint(0).Z;
-                    double topZ = bottomZ + candidateContext.Thickness;
-                    double elevationDistance = Math.Min(
-                        Math.Abs(modelLineZ - bottomZ),
-                        Math.Abs(modelLineZ - topZ));
-
-                    if (levelRank < bestLevelRank
-                        || (levelRank == bestLevelRank && elevationDistance < bestElevationDistance))
-                    {
-                        bestContext = candidateContext;
-                        bestLine = centerLine;
-                        bestLevelRank = levelRank;
-                        bestElevationDistance = elevationDistance;
-                    }
+                    bestContext = candidateContext;
+                    bestLine = candidateLine;
+                    bestLevelRank = levelRank;
+                    bestElevationDistance = elevationDistance;
                 }
             }
 
             context = bestContext;
             centerLine = bestLine;
             return context != null && centerLine != null;
+        }
+
+        private bool TryPrepareFloorCenterLine(Document doc, Line modelLine, FloorContext context,
+            GrillageCurrentSettings settings, out Line centerLine)
+        {
+            centerLine = null;
+            if (!HasUsableVerticalRebarHeight(doc, context, settings))
+                return false;
+
+            Line projectedLine = ProjectLineToFloorBottom(modelLine, context);
+            BoundaryDistances distances = CalculateBoundaryDistances(projectedLine, context.Profile);
+            XYZ midPoint = (projectedLine.GetEndPoint(0) + projectedLine.GetEndPoint(1)) / 2;
+            if (!AreBoundaryDistancesValid(distances)
+                || !IsPointInsideBoundary(midPoint, context.Profile, projectedLine.Direction))
+                return false;
+
+            centerLine = TrimCenterLineEnds(projectedLine, doc.Application.ShortCurveTolerance);
+            return centerLine != null;
         }
 
         private bool HasUsableVerticalRebarHeight(Document doc, FloorContext context, GrillageCurrentSettings settings)
