@@ -93,6 +93,8 @@ namespace FerrumAddinDev.LintelCreator_v3
             _placeSectionsEvent = placeSectionsEvent;
             DataContext = Workspace;
             Closed += Form_Closed;
+            //03.12.26 - Добавлено заполнение марки + исправления
+            Deactivated += (sender, args) => NestedNumberingPopup.IsOpen = false;
         }
 
         public LintelOpeningWorkspaceV3 Workspace { get; }
@@ -563,9 +565,27 @@ namespace FerrumAddinDev.LintelCreator_v3
             RaiseServiceEvent(_lintelNumerateEvent, "Нумерация перемычек");
         }
 
+        //03.12.26 - Добавлено заполнение марки + исправления
         private void NumerateNestedElements_Click(object sender, RoutedEventArgs e)
         {
+            LintelServiceSettingsV3.NestedNumberingParameterName = NestedNumberingMarkOption.IsChecked == true
+                ? "ADSK_Марка" : "ADSK_Позиция";
+            NestedNumberingPopup.IsOpen = false;
             RaiseServiceEvent(_nestedElementsNumberingEvent, "Нумерация вложенных элементов");
+        }
+
+        private void NestedNumbering_MouseEnter(object sender, MouseEventArgs e)
+        {
+            if (!_isClosing)
+                NestedNumberingPopup.IsOpen = true;
+        }
+
+        private async void NestedNumbering_MouseLeave(object sender, MouseEventArgs e)
+        {
+            // Даем курсору время перейти с кнопки на окно над ней.
+            await Task.Delay(250);
+            if (!NestedNumberingButton.IsMouseOver && NestedNumberingPopup.Child?.IsMouseOver != true)
+                NestedNumberingPopup.IsOpen = false;
         }
 
         private void SetLintelBottomElevation_Click(object sender, RoutedEventArgs e)
@@ -625,6 +645,7 @@ namespace FerrumAddinDev.LintelCreator_v3
         private void Form_Closed(object sender, EventArgs e)
         {
             _isClosing = true;
+            NestedNumberingPopup.IsOpen = false;
             _calculationCancellation.Cancel();
             try
             {

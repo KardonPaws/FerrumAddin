@@ -17,6 +17,8 @@ namespace FerrumAddinDev.LintelCreator_v3
     internal static class LintelServiceSettingsV3
     {
         public static bool SplitByZeroElevation { get; set; }
+        //03.12.26 - Добавлено заполнение марки + исправления
+        public static string NestedNumberingParameterName { get; set; } = "ADSK_Марка";
     }
 
     internal static class LintelServiceElementFilterV3
@@ -546,6 +548,7 @@ namespace FerrumAddinDev.LintelCreator_v3
         }
     }
 
+    //03.12.26 - Добавлено заполнение марки + исправления
     public class NestedElementsNumberingV3 : IExternalEventHandler
     {
         public void Execute(UIApplication app)
@@ -554,6 +557,36 @@ namespace FerrumAddinDev.LintelCreator_v3
             // 24.02.26 - изменена сортировка
             bool check = LintelServiceSettingsV3.SplitByZeroElevation;
             var alphaNum = new AlphanumComparatorFastString();
+            string parameterName = LintelServiceSettingsV3.NestedNumberingParameterName;
+            var assignedTypeNumbers = new Dictionary<ElementId, string>();
+            int skippedParameters = 0;
+
+            void SetNumber(Element element, int number)
+            {
+                bool CanWrite(Parameter candidate) => candidate != null
+                    && !candidate.IsReadOnly && candidate.StorageType == StorageType.String;
+
+                Parameter parameter = element.LookupParameter(parameterName);
+                if (!CanWrite(parameter))
+                {
+                    Element type = doc.GetElement(element.GetTypeId());
+                    parameter = type?.LookupParameter(parameterName);
+                    if (!CanWrite(parameter))
+                    {
+                        skippedParameters++;
+                        return;
+                    }
+
+                    string value = number.ToString(CultureInfo.InvariantCulture);
+                    if (assignedTypeNumbers.TryGetValue(type.Id, out string previous) && previous != value)
+                        throw new InvalidOperationException(
+                            $"Параметр «{parameterName}» типа «{type.Name}» получает разные номера выше и ниже нуля. " +
+                            "Отключите разделение по отметке 0,000 или используйте параметр экземпляра. Нумерация отменена.");
+                    assignedTypeNumbers[type.Id] = value;
+                }
+
+                parameter.Set(number.ToString(CultureInfo.InvariantCulture));
+            }
 
             string GetTypeParamString(ElementId symbolId, string paramName)
             {
@@ -586,31 +619,9 @@ namespace FerrumAddinDev.LintelCreator_v3
                             .Cast<FamilyInstance>()
                             .Where(LintelServiceElementFilterV3.IsLintel)
                             .ToList();
-                        Dictionary<string, int> dict = new Dictionary<string, int>();
                         int nestedCounter = 1;
                         // 24.02.26 - изменена сортировка
-                        Dictionary<ElementId, List<Element>> nestedTypes = new Dictionary<ElementId, List<Element>>();
-
-                        foreach (var element in framingElements)
-                        {
-                            if (element.SuperComponent != null) continue;
-
-                            var subElements = element.GetSubComponentIds();
-                            if (subElements.Count == 0) continue;
-
-                            foreach (var aSubElemId in subElements)
-                            {
-                                var nestedElement = doc.GetElement(aSubElemId) as FamilyInstance;
-                                if (nestedElement == null) continue;
-
-                                var symId = nestedElement.Symbol.Id;
-
-                                if (nestedTypes.ContainsKey(symId))
-                                    nestedTypes[symId].Add(nestedElement);
-                                else
-                                    nestedTypes.Add(symId, new List<Element> { nestedElement });
-                            }
-                        }
+                        Dictionary<ElementId, List<Element>> nestedTypes = CollectNumberingTypes(doc, framingElements);
 
                         // сортировка: 1) ADSK_Обозначение (тип), 2) имя типа
                         var nestedTypesSorted = nestedTypes
@@ -622,9 +633,7 @@ namespace FerrumAddinDev.LintelCreator_v3
                         {
                             foreach (var el in group.Value)
                             {
-                                var positionParam = el.LookupParameter("ADSK_Позиция");
-                                if (positionParam != null && !positionParam.IsReadOnly)
-                                    positionParam.Set(nestedCounter.ToString());
+                                SetNumber(el, nestedCounter);
                             }
                             nestedCounter++;
                         }
@@ -647,31 +656,9 @@ namespace FerrumAddinDev.LintelCreator_v3
                             .Where(LintelServiceElementFilterV3.IsLintel)
                             .Where(x => LintelServiceElementFilterV3.GetStoreyNumber(x) < 0)
                             .ToList();
-                        Dictionary<string, int> dict = new Dictionary<string, int>();
                         int nestedCounterUp = 1;
                         int nestedCounterDown = 1;
-                        Dictionary<ElementId, List<Element>> nestedTypesUp = new Dictionary<ElementId, List<Element>>();
-
-                        foreach (var element in framingElementsUp)
-                        {
-                            if (element.SuperComponent != null) continue;
-
-                            var subElements = element.GetSubComponentIds();
-                            if (subElements.Count == 0) continue;
-
-                            foreach (var aSubElemId in subElements)
-                            {
-                                var nestedElement = doc.GetElement(aSubElemId) as FamilyInstance;
-                                if (nestedElement == null) continue;
-
-                                var symId = nestedElement.Symbol.Id;
-
-                                if (nestedTypesUp.ContainsKey(symId))
-                                    nestedTypesUp[symId].Add(nestedElement);
-                                else
-                                    nestedTypesUp.Add(symId, new List<Element> { nestedElement });
-                            }
-                        }
+                        Dictionary<ElementId, List<Element>> nestedTypesUp = CollectNumberingTypes(doc, framingElementsUp);
 
                         var nestedTypesUpSorted = nestedTypesUp
                             .OrderBy(kv => GetTypeParamString(kv.Key, "ADSK_Обозначение"), alphaNum)
@@ -682,35 +669,12 @@ namespace FerrumAddinDev.LintelCreator_v3
                         {
                             foreach (var el in group.Value)
                             {
-                                var positionParam = el.LookupParameter("ADSK_Позиция");
-                                if (positionParam != null && !positionParam.IsReadOnly)
-                                    positionParam.Set(nestedCounterUp.ToString());
+                                SetNumber(el, nestedCounterUp);
                             }
                             nestedCounterUp++;
                         }
 
-                        Dictionary<ElementId, List<Element>> nestedTypesDown = new Dictionary<ElementId, List<Element>>();
-
-                        foreach (var element in framingElementsDown)
-                        {
-                            if (element.SuperComponent != null) continue;
-
-                            var subElements = element.GetSubComponentIds();
-                            if (subElements.Count == 0) continue;
-
-                            foreach (var aSubElemId in subElements)
-                            {
-                                var nestedElement = doc.GetElement(aSubElemId) as FamilyInstance;
-                                if (nestedElement == null) continue;
-
-                                var symId = nestedElement.Symbol.Id;
-
-                                if (nestedTypesDown.ContainsKey(symId))
-                                    nestedTypesDown[symId].Add(nestedElement);
-                                else
-                                    nestedTypesDown.Add(symId, new List<Element> { nestedElement });
-                            }
-                        }
+                        Dictionary<ElementId, List<Element>> nestedTypesDown = CollectNumberingTypes(doc, framingElementsDown);
 
                         var nestedTypesDownSorted = nestedTypesDown
                             .OrderBy(kv => GetTypeParamString(kv.Key, "ADSK_Обозначение"), alphaNum)
@@ -721,20 +685,24 @@ namespace FerrumAddinDev.LintelCreator_v3
                         {
                             foreach (var el in group.Value)
                             {
-                                var positionParam = el.LookupParameter("ADSK_Позиция");
-                                if (positionParam != null && !positionParam.IsReadOnly)
-                                    positionParam.Set(nestedCounterDown.ToString());
+                                SetNumber(el, nestedCounterDown);
                             }
                             nestedCounterDown++;
                         }
                     }
 
-                    trans.Commit();
+                    if (trans.Commit() != TransactionStatus.Committed)
+                        throw new InvalidOperationException("Revit не зафиксировал нумерацию вложенных элементов.");
+                    if (skippedParameters > 0)
+                        TaskDialog.Show("Нумерация вложенных элементов",
+                            $"Пропущено элементов: {skippedParameters}. Параметр «{parameterName}» " +
+                            "отсутствует или недоступен для записи у экземпляра и типа.");
                 }
                 catch (Exception ex)
                 {
                     MessageBox.Show(ex.Message, "Ошибка");
-                    trans.RollBack();
+                    if (trans.GetStatus() == TransactionStatus.Started)
+                        trans.RollBack();
                 }
             }
         }
@@ -742,6 +710,36 @@ namespace FerrumAddinDev.LintelCreator_v3
         public string GetName()
         {
             return "Нумерация вложенных элементов перемычек";
+        }
+
+        private static Dictionary<ElementId, List<Element>> CollectNumberingTypes(
+            Document doc, IEnumerable<FamilyInstance> lintels)
+        {
+            var types = new Dictionary<ElementId, List<Element>>();
+            var pending = new Stack<FamilyInstance>(lintels.Reverse());
+            var visited = new HashSet<ElementId>();
+
+            while (pending.Count > 0)
+            {
+                FamilyInstance instance = pending.Pop();
+                if (!visited.Add(instance.Id)) continue;
+
+                ElementId typeId = instance.GetTypeId();
+                if (!types.TryGetValue(typeId, out List<Element> instances))
+                {
+                    instances = new List<Element>();
+                    types.Add(typeId, instances);
+                }
+                instances.Add(instance);
+
+                foreach (ElementId id in instance.GetSubComponentIds().Reverse())
+                {
+                    if (doc.GetElement(id) is FamilyInstance nested)
+                        pending.Push(nested);
+                }
+            }
+
+            return types;
         }
     }
     // 07.10.26 - высотная отметка отдельной кнопкой
@@ -838,6 +836,7 @@ namespace FerrumAddinDev.LintelCreator_v3
     }
 
     // 07.08.26 - отдельная кнопка тип основы в перемычках, новая логика армирования ростверка
+    //03.12.26 - Добавлено заполнение марки + исправления
     public class SetLintelBaseTypeV3 : IExternalEventHandler
     {
         private const string BaseTypeParameterName = "ZH_Тип_Основы_Стена";
@@ -884,50 +883,27 @@ namespace FerrumAddinDev.LintelCreator_v3
                     foreach (FamilyInstance lintel in lintels)
                     {
                         Wall wall = FindHostWall(doc, lintel);
+                        string baseTypeValue;
                         if (wall == null)
                         {
                             wallsNotFound++;
-                            continue;
+                            baseTypeValue = GetParameterText(lintel.LookupParameter("ADSK_Группирование"));
+                            if (string.IsNullOrWhiteSpace(baseTypeValue))
+                                continue;
                         }
-
-                        string baseType = wall.WallType.Name.IndexOf("_НСЩ_", StringComparison.OrdinalIgnoreCase) >= 0
+                        else
+                        {
+                            string baseType = wall.WallType.Name.IndexOf("_НСЩ_", StringComparison.OrdinalIgnoreCase) >= 0
                                     ? "Каркас"
                                     : "Перегородка";
-                        //21.08.26 - параметр основы стены у вложенных семейств + Марка КС
-                        string constructionMark = GetParameterText(wall?.LookupParameter("ZH_Марка КС"));
-                        string baseTypeValue = string.IsNullOrWhiteSpace(constructionMark)
-                            ? baseType
-                            : $"{baseType}_{constructionMark.Trim().Trim('_')}";
-
-
-                        foreach (ElementId id in lintel.GetSubComponentIds())
-                        {
-                            Element subElement = doc.GetElement(id);
-                            Parameter parameter = subElement?.LookupParameter(BaseTypeParameterName);
-
-                            if (parameter != null
-                                && !parameter.IsReadOnly
-                                && parameter.StorageType == StorageType.String)
-                            {
-                                parameter.Set(baseTypeValue);
-                                updatedParameters++;
-                            }
+                            //21.08.26 - параметр основы стены у вложенных семейств + Марка КС
+                            string constructionMark = GetParameterText(wall.LookupParameter("ZH_Марка КС"));
+                            baseTypeValue = string.IsNullOrWhiteSpace(constructionMark)
+                                ? baseType
+                                : $"{baseType}_{constructionMark.Trim().Trim('_')}";
                         }
-                        // 26.10.26 - тип основы без вложенных семейств
-                        if (lintel.GetSubComponentIds().Count() == 0 || lintel.GetSubComponentIds() == null)
-                        {
-                            Parameter parameter = lintel?.LookupParameter(BaseTypeParameterName);
 
-                            if (parameter != null
-                                && !parameter.IsReadOnly
-                                && parameter.StorageType == StorageType.String)
-                            {
-                                parameter.Set(baseTypeValue);
-                                updatedParameters++;
-                            }
-
-                        }
-                        
+                        updatedParameters += SetBaseTypeForFamilyTree(doc, lintel, baseTypeValue);
                         processedLintels++;
                     }
 
@@ -951,6 +927,38 @@ namespace FerrumAddinDev.LintelCreator_v3
 
             TaskDialog.Show("Тип основы", result);
         }
+
+        private static int SetBaseTypeForFamilyTree(Document doc, FamilyInstance lintel, string value)
+        {
+            int updated = 0;
+            var pending = new Stack<FamilyInstance>();
+            var visited = new HashSet<ElementId>();
+            pending.Push(lintel);
+
+            while (pending.Count > 0)
+            {
+                FamilyInstance instance = pending.Pop();
+                if (!visited.Add(instance.Id)) continue;
+
+                Parameter parameter = instance.LookupParameter(BaseTypeParameterName);
+                if (parameter != null
+                    && !parameter.IsReadOnly
+                    && parameter.StorageType == StorageType.String
+                    && parameter.Set(value))
+                {
+                    updated++;
+                }
+
+                foreach (ElementId id in instance.GetSubComponentIds())
+                {
+                    if (doc.GetElement(id) is FamilyInstance nested)
+                        pending.Push(nested);
+                }
+            }
+
+            return updated;
+        }
+
         private static string GetParameterText(Parameter parameter)
         {
             if (parameter == null || !parameter.HasValue)
@@ -982,8 +990,31 @@ namespace FerrumAddinDev.LintelCreator_v3
             string grouping = instance.LookupParameter("ADSK_Группирование")?.AsString();
             string keyNote = instance.Symbol?.LookupParameter("Ключевая пометка")?.AsString();
 
-            return string.Equals(grouping, "ПР", StringComparison.OrdinalIgnoreCase)
-                   || string.Equals(keyNote, "ПР", StringComparison.OrdinalIgnoreCase);
+            double? code = GetTypeCode(instance.Symbol) ?? GetTypeCode(instance);
+            return grouping?.IndexOf("ПР", StringComparison.OrdinalIgnoreCase) >= 0
+                   || keyNote?.IndexOf("ПР", StringComparison.OrdinalIgnoreCase) >= 0
+                   || (code >= 311 && code <= 314);
+        }
+
+        private static double? GetTypeCode(Element element)
+        {
+            if (element == null) return null;
+
+            double? ReadNumber(Parameter parameter)
+            {
+                if (parameter == null || !parameter.HasValue) return null;
+                if (parameter.StorageType == StorageType.Double) return parameter.AsDouble();
+                if (parameter.StorageType == StorageType.Integer) return parameter.AsInteger();
+                string text = GetParameterText(parameter);
+                return double.TryParse(text, NumberStyles.Float, CultureInfo.CurrentCulture, out double value)
+                       || double.TryParse(text?.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out value)
+                    ? (double?)value : null;
+            }
+
+            double? code = ReadNumber(element.LookupParameter("ZH_Код_Тип_Число"));
+            if (!code.HasValue || code == 0)
+                code = ReadNumber(element.LookupParameter("ZH_Код_Тип"));
+            return code == 0 ? null : code;
         }
 
         internal static Wall FindHostWall(

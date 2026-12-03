@@ -1533,10 +1533,35 @@
                             Style="{StaticResource SecondaryButtonStyle}"
                             IsEnabled="{Binding CanInteract}"
                             Click="NumerateLintels_Click"/>
-                    <Button icons:ButtonIcons.Kind="Number" Content="Нумерация влож. элементов"
-                            Style="{StaticResource SecondaryButtonStyle}"
-                            IsEnabled="{Binding CanInteract}"
-                            Click="NumerateNestedElements_Click"/>
+                    <!--03.12.26 - Добавлено заполнение марки + исправления-->
+                    <Grid IsEnabled="{Binding CanInteract}">
+                        <Button x:Name="NestedNumberingButton"
+                                icons:ButtonIcons.Kind="Number" Content="Нумерация влож. элементов"
+                                Style="{StaticResource SecondaryButtonStyle}"
+                                MouseEnter="NestedNumbering_MouseEnter"
+                                MouseLeave="NestedNumbering_MouseLeave"
+                                Click="NumerateNestedElements_Click"/>
+                        <Popup x:Name="NestedNumberingPopup"
+                               PlacementTarget="{Binding ElementName=NestedNumberingButton}"
+                               Placement="Top" StaysOpen="True" AllowsTransparency="True"
+                               VerticalOffset="-4">
+                            <Border Background="White" BorderBrush="{StaticResource BorderBrush}"
+                                    BorderThickness="1" CornerRadius="6" Padding="12"
+                                    MouseEnter="NestedNumbering_MouseEnter"
+                                    MouseLeave="NestedNumbering_MouseLeave">
+                                <StackPanel>
+                                    <TextBlock Text="Параметр нумерации" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                                    <RadioButton x:Name="NestedNumberingMarkOption"
+                                                 GroupName="NestedNumberingParameter" IsChecked="True" Margin="0,0,0,6">
+                                        <TextBlock Text="ADSK_Марка (по умолчанию)"/>
+                                    </RadioButton>
+                                    <RadioButton GroupName="NestedNumberingParameter">
+                                        <TextBlock Text="ADSK_Позиция"/>
+                                    </RadioButton>
+                                </StackPanel>
+                            </Border>
+                        </Popup>
+                    </Grid>
                     <Button icons:ButtonIcons.Kind="Number" Content="Низ элемента"
                             Style="{StaticResource SecondaryButtonStyle}"
                             IsEnabled="{Binding CanInteract}"
