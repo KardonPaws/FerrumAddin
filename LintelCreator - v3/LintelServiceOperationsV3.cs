@@ -840,6 +840,10 @@ namespace FerrumAddinDev.LintelCreator_v3
     public class SetLintelBaseTypeV3 : IExternalEventHandler
     {
         private const string BaseTypeParameterName = "ZH_Тип_Основы_Стена";
+        private static readonly string[] DirectGroupings = { "Вх-", "Крл-", "В", "Л", "ПП", "ФБС", "ФЛ" };
+
+        private static bool CopyGrouping(string grouping) =>
+            DirectGroupings.Any(marker => grouping?.IndexOf(marker, StringComparison.OrdinalIgnoreCase) >= 0);
         private const double WallSearchTolerance = 300.0 / 304.8;
         private const double VerticalTolerance = 100.0 / 304.8;
 
@@ -882,17 +886,20 @@ namespace FerrumAddinDev.LintelCreator_v3
                 {
                     foreach (FamilyInstance lintel in lintels)
                     {
-                        Wall wall = FindHostWall(doc, lintel);
-                        string baseTypeValue;
-                        if (wall == null)
+                        string grouping = GetParameterText(lintel.LookupParameter("ADSK_Группирование"));
+                        string baseTypeValue = grouping;
+                        if (!CopyGrouping(grouping))
                         {
-                            wallsNotFound++;
-                            baseTypeValue = GetParameterText(lintel.LookupParameter("ADSK_Группирование"));
-                            if (string.IsNullOrWhiteSpace(baseTypeValue))
+                            if (grouping == null || grouping.IndexOf("ПР", StringComparison.OrdinalIgnoreCase) < 0)
                                 continue;
-                        }
-                        else
-                        {
+
+                            Wall wall = FindHostWall(doc, lintel);
+                            if (wall == null)
+                            {
+                                wallsNotFound++;
+                                continue;
+                            }
+
                             string baseType = wall.WallType.Name.IndexOf("_НСЩ_", StringComparison.OrdinalIgnoreCase) >= 0
                                     ? "Каркас"
                                     : "Перегородка";
@@ -991,7 +998,8 @@ namespace FerrumAddinDev.LintelCreator_v3
             string keyNote = instance.Symbol?.LookupParameter("Ключевая пометка")?.AsString();
 
             double? code = GetTypeCode(instance.Symbol) ?? GetTypeCode(instance);
-            return grouping?.IndexOf("ПР", StringComparison.OrdinalIgnoreCase) >= 0
+            return CopyGrouping(grouping)
+                   || grouping?.IndexOf("ПР", StringComparison.OrdinalIgnoreCase) >= 0
                    || keyNote?.IndexOf("ПР", StringComparison.OrdinalIgnoreCase) >= 0
                    || (code >= 311 && code <= 314);
         }
